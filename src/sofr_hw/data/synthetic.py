@@ -44,10 +44,18 @@ import pandas as pd
 import yaml
 from pandas.tseries.holiday import USFederalHolidayCalendar
 from pandas.tseries.offsets import CustomBusinessDay
-from scipy.optimize import brentq
-from scipy.stats import norm
 
 from sofr_hw.interfaces import CapFloorQuote, Moneyness, OptionType
+from sofr_hw.models.hw_affine import hw_capfloor_price
+from sofr_hw.pricing.instruments import (
+    atm_strike,
+    bachelier_capfloor_price,
+    capfloor_schedule,
+    implied_flat_normal_vol,
+)
+
+__all__ = ["atm_strike", "bachelier_capfloor_price", "capfloor_schedule", "hw_capfloor_price",
+           "implied_flat_normal_vol"]
 
 # ---------------------------------------------------------------------------
 # Tenor grids (labels are the column names of the real export after renaming
@@ -281,72 +289,7 @@ def simulate_curve_history(
 # ---------------------------------------------------------------------------
 
 
-def capfloor_schedule(maturity: float, dt: float) -> tuple[np.ndarray, np.ndarray]:
-    """Reset and payment times, first caplet (fixed at t=0) excluded."""
-    n = int(round(maturity / dt))
-    pay = dt * np.arange(2, n + 1, dtype=float)
-    return pay - dt, pay
-
-
-def atm_strike(curve, maturity: float, dt: float) -> float:
-    """Forward swap rate over the cap's caplet periods (the ATM strike)."""
-    resets, pays = capfloor_schedule(maturity, dt)
-    dfs = np.array([curve.df(t) for t in pays])
-    return (curve.df(resets[0]) - dfs[-1]) / (dt * dfs.sum())
-
-
-def hw_capfloor_price(
-    curve, kappa: float, sigma: float, strike: float, maturity: float, dt: float, option_type: str
-) -> float:
-    """One-factor Hull-White cap/floor price per $1 notional (ZCB-option formula).
-
-    caplet = (1+K dt) * ZBP(0, S, T, X=1/(1+K dt)); floorlet uses ZBC.
-    sigma_p = sigma * sqrt((1-exp(-2 kappa S)) / (2 kappa)) * B(S, T).
-    """
-    resets, pays = capfloor_schedule(maturity, dt)
-    x = 1.0 / (1.0 + strike * dt)
-    total = 0.0
-    for s, t in zip(resets, pays):
-        p_s, p_t = curve.df(s), curve.df(t)
-        b = (1.0 - math.exp(-kappa * (t - s))) / kappa
-        sig_p = sigma * math.sqrt((1.0 - math.exp(-2.0 * kappa * s)) / (2.0 * kappa)) * b
-        h = math.log(p_t / (p_s * x)) / sig_p + 0.5 * sig_p
-        if option_type == "cap":
-            zb = x * p_s * norm.cdf(-h + sig_p) - p_t * norm.cdf(-h)
-        else:
-            zb = p_t * norm.cdf(h) - x * p_s * norm.cdf(h - sig_p)
-        total += (1.0 + strike * dt) * zb
-    return total
-
-
-def bachelier_capfloor_price(
-    curve, normal_vol: float, strike: float, maturity: float, dt: float, option_type: str
-) -> float:
-    """Cap/floor price per $1 notional using one flat normal (bp) vol."""
-    resets, pays = capfloor_schedule(maturity, dt)
-    total = 0.0
-    for s, t in zip(resets, pays):
-        p_t = curve.df(t)
-        fwd = (curve.df(s) / p_t - 1.0) / dt
-        sd = normal_vol * math.sqrt(s)
-        d = (fwd - strike) / sd
-        if option_type == "cap":
-            payoff = (fwd - strike) * norm.cdf(d) + sd * norm.pdf(d)
-        else:
-            payoff = (strike - fwd) * norm.cdf(-d) + sd * norm.pdf(d)
-        total += dt * p_t * payoff
-    return total
-
-
-def implied_flat_normal_vol(
-    curve, price: float, strike: float, maturity: float, dt: float, option_type: str
-) -> float:
-    """Invert a cap/floor price to a flat normal vol (decimal)."""
-
-    def objective(v: float) -> float:
-        return bachelier_capfloor_price(curve, v, strike, maturity, dt, option_type) - price
-
-    return brentq(objective, 1e-6, 0.2, xtol=1e-14, maxiter=200)
+# Pricers live in the model/pricing layers; re-exported here for the generator and tests.
 
 
 # ---------------------------------------------------------------------------

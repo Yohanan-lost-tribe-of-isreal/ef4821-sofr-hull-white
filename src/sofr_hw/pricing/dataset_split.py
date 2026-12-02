@@ -46,7 +46,8 @@ def build_calibration_test_split(
         if quote.quote_id in seen_ids:
             raise ValueError(f"duplicate quote_id: {quote.quote_id}")
         seen_ids.add(quote.quote_id)
-        maturity = float(quote.maturity)
+        # Rounded so real expiries (e.g. 0.9479Y) match the 2-decimal labels in the config.
+        maturity = round(float(quote.maturity), 2)
         if quote.moneyness == calibration_moneyness and quote.option_type == calibration_type:
             if maturity in calibration_maturities:
                 calibration.append(quote)

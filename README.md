@@ -214,9 +214,16 @@ pytest -v
 # 2b. (Re)generate the synthetic Bloomberg-shaped dataset in data/synthetic/ (dev only, see its README)
 python pipelines/make_synthetic_data.py
 
-# 3. Run full pipeline end-to-end (use --mode mock before DATASOURCE CSVs are placed in data/raw/)
-python pipelines/run_all.py --mode mock
-python pipelines/run_all.py --mode [e.g.bloomberg]
+# 3. Real data (CME via Databento): put the delivered folders under data/raw/databento/
+#    (gitignored), then extract compact tables to data/processed/ (~1 min)
+python pipelines/prepare_databento.py
+
+# 4. Run the full study
+python pipelines/run_all.py --mode databento   # report results
+python pipelines/run_all.py --mode synthetic   # code check against known answers
+python pipelines/run_all.py --mode mock        # split invariants only
 ```
 
-All generated report tables and plots are written deterministically to `outputs/tables/` and `outputs/figures/`.
+All generated report tables and plots are written deterministically to `outputs/tables/<mode>/` and `outputs/figures/<mode>/`.
+
+> **Data actually used:** the Bloomberg export never arrived. The report's results use CME SR3 futures and options plus Eris SOFR swap futures from Databento; see [docs/databento_study.md](docs/databento_study.md) for the adapted method, results and limitations.
