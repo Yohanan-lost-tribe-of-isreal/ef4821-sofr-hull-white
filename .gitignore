@@ -6,8 +6,10 @@ __pycache__/
 build/
 dist/
 *.egg-info/
-data/raw/*.csv
-data/processed/*.parquet
+data/raw/*
+!data/raw/.gitkeep
+data/processed/*
+!data/processed/.gitkeep
 outputs/figures/*
 !outputs/figures/.gitkeep
 outputs/tables/*

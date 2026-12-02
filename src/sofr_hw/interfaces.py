@@ -59,7 +59,13 @@ class HullWhiteParams:
 
 @dataclass(frozen=True)
 class CapFloorQuote:
-    """A cap/floor volatility quote; rates, strikes, and volatilities are decimals."""
+    """A cap/floor volatility quote; rates, strikes, and volatilities are decimals.
+
+    Without a fixing period the quote is a spot-starting quarterly cap/floor
+    with a flat normal vol. With ``fixing_start``/``fixing_end`` it is a single
+    caplet/floorlet on a SOFR futures rate (an SR3 option) that expires at
+    ``maturity`` and references compounded SOFR over that period.
+    """
 
     maturity: float
     strike: float
@@ -68,6 +74,8 @@ class CapFloorQuote:
     is_atm: bool
     quote_id: str
     moneyness: Moneyness = "ATM"
+    fixing_start: float | None = None
+    fixing_end: float | None = None
 
     def __post_init__(self) -> None:
         """Validate the quote's units, domain, and option identity."""
@@ -85,6 +93,12 @@ class CapFloorQuote:
             raise ValueError("is_atm must agree with the moneyness label")
         if not self.quote_id:
             raise ValueError("quote_id must be non-empty")
+        if (self.fixing_start is None) != (self.fixing_end is None):
+            raise ValueError("fixing_start and fixing_end must be given together")
+        if self.fixing_start is not None and not (
+            self.maturity <= self.fixing_start < self.fixing_end
+        ):
+            raise ValueError("require maturity <= fixing_start < fixing_end")
 
 
 @dataclass(frozen=True)

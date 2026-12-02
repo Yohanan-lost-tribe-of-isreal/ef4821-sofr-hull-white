@@ -27,3 +27,32 @@ option_split:
     enabled: false
   parity:
     require_matched_cap_floor_pairs: true
+
+# Real-data study (Databento CME data): SR3 futures curve + options on SR3.
+# Maturities are option expiries in years from valuation_date, rounded to 0.01.
+sr3:
+  strike_offsets_bp: [-100, -50, 0, 50, 100]
+  option_split:
+    calibration:
+      option_type: "cap"
+      moneyness: "ATM"
+      maturities: [0.95, 1.96, 2.96]  # Sep-27, Sep-28, Sep-29 quarterly expiries
+    oos_term_structure:
+      option_type: "cap"
+      moneyness: "ATM"
+      maturities: [0.04, 0.12, 0.2, 0.29, 0.37, 0.45, 0.7, 1.19, 1.44, 1.71, 2.21, 2.46,
+                   2.71, 3.21, 3.46, 3.71, 3.96]
+    oos_moneyness:
+      moneyness: ["ITM", "OTM"]
+      option_types: ["cap", "floor"]
+      maturities: [0.2, 0.45, 0.95, 1.96, 2.96, 3.96]
+    parity:
+      require_matched_cap_floor_pairs: true
+
+# Historical PCA and hedge backtest (Eris swap-rate changes, decimal).
+pca:
+  n_factors: 3
+  estimation_end: "2025-09-30"  # PCA fitted up to here; hedges tested after it
+  target_tenor: 7.0
+  hedge_tenors: [2.0, 10.0, 30.0]
+  level_hedge_tenor: 10.0
