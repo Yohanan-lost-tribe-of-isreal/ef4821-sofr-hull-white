@@ -1,29 +1,39 @@
+```yaml
 valuation_date: "2026-09-30"
-history_start: "2023-07-03"
-history_end: "2026-09-30"
-swap_accrual_dt: 1.0
-capfloor_accrual_dt: 0.25
-vcub_vol_type: "normal"
-rate_units: "decimal"
+pca_window:
+  start: "2023-07-03"
+  end: "2026-09-30"
+  in_sample_end: "2025-09-30"
+  oos_hedge_start: "2025-10-01"   # 252-day OOS hedge test
 
-hull_white:
+hull_white_spec:
   kappa_bounds: [0.001, 2.0]
-  sigma_bounds: [0.000001, 0.05]
+  sigma_bounds: [1.0e-5, 0.20]
+  tree_steps_per_year: 48
+  convexity_fixed_point_tol: 1.0e-8
 
-option_split:
-  calibration:
-    option_type: "cap"
-    moneyness: "ATM"
-    maturities: [2.0, 5.0, 10.0]
-  oos_term_structure:
-    option_type: "cap"
-    moneyness: "ATM"
-    maturities: [1.0, 3.0, 4.0, 7.0, 15.0, 20.0]
-  oos_moneyness:
-    moneyness: ["ITM", "OTM"]
-    option_types: ["cap", "floor"]
-    maturities: [1.0, 2.0, 3.0, 5.0, 7.0, 10.0]
-  oos_swaptions:
-    enabled: false
-  parity:
-    require_matched_cap_floor_pairs: true
+# Mode 1: Synthetic Bloomberg-style validation (--mode synthetic)
+vcub:
+  seed: 4821
+  accrual_dt: 0.25
+  exclude_first_caplet: true
+  calibration_maturities: [2.0, 5.0, 10.0]
+  oos_moneyness_offsets_bp: [-100, -50, 50, 100]
+
+# Mode 2: Live CME Databento study (--mode databento)
+sr3:
+  day_count_scale: 1.0138888888888888   # 365 / 360
+  stub_end_date: "2026-12-16"
+  calibration_expiries: ["2027-09", "2028-09", "2029-09"]  # ~1Y, 2Y, 3Y ATM caplets
+  oos_moneyness_offsets_bp: [-100, -50, 50, 100]
+  oos_moneyness_approx_years: [0.2, 0.45, 0.95, 1.96, 2.96, 3.96]
+  invert_otm_only: true                 # Avoids American early-exercise distortion
+
+eris:
+  tenors_years: [1, 2, 3, 4, 5, 7, 10, 12, 15, 20, 30]
+  flat_annuity_rate: 0.04
+  roll_rule: "prev_day_max_open_interest"
+  target_hedge_tenor: 7
+  level_hedge_tenor: 10
+  three_factor_hedge_tenors: [2, 10, 30]
+```

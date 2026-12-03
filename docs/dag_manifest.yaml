@@ -1,0 +1,164 @@
+schema_version: "2.0"
+project: "ef4821-sofr-hull-white"
+mode: "single_dev_single_agent_harness"
+reference_patterns:
+  handoff_architecture: "OpenGamma/Strata (immutable MarketData bundles)"
+  calibration_vs_eval: "OpenSourceRisk/Engine (ORE staged artifacts & LGM Tier-1 ratio shortcut)"
+  pure_python_audit: ["EF4821 Lecture Slides (Ch. 1-3)", "domokane/FinancePy", "LechGrzelak/Computational-Finance-Course"]
+  dev_test_oracle: "lballabio/QuantLib (QuantLib-Python, tests/test_oracle_quantlib.py ONLY)"
+
+nodes:
+  - id: "N1_ingest"
+    slice: 1
+    modules: ["src/sofr_hw/data/loaders.py", "src/sofr_hw/data/validators.py"]
+    depends_on: []
+    inputs: ["configs/conventions.yaml", "data/raw/usosfr_daily_2023_2026.csv", "data/raw/vcub_sofr_20260930.csv"]
+    outputs: ["clean_swaps_df", "clean_vcub_df"]
+    allowed_internal_imports: ["sofr_hw.interfaces", "sofr_hw.data"]
+    forbidden_imports: ["sofr_hw.curves", "sofr_hw.pricing", "sofr_hw.pca", "sofr_hw.models", "sofr_hw.reporting", "QuantLib"]
+    wrapped_libraries: ["pandas", "pyyaml", "numpy"]
+
+  - id: "N2_curve_engine"
+    slice: 1
+    modules: ["src/sofr_hw/curves/bootstrap.py", "src/sofr_hw/curves/spline.py", "src/sofr_hw/curves/curve_object.py"]
+    depends_on: ["N1_ingest"]
+    inputs: ["clean_swaps_df", "configs/conventions.yaml"]
+    outputs:
+      - "data/processed/zero_yields_history.parquet"
+      - "data/processed/zero_yields_history.csv"
+      - "SOFRCurve (implements sofr_hw.interfaces.YieldCurve)"
+      - "data/processed/curve_knots_20260930.json"
+    allowed_internal_imports: ["sofr_hw.interfaces", "sofr_hw.curves"]
+    forbidden_imports: ["sofr_hw.data", "sofr_hw.pricing", "sofr_hw.pca", "sofr_hw.models", "sofr_hw.reporting", "QuantLib"]
+    wrapped_libraries: ["numpy", "pandas", "scipy.interpolate.CubicSpline"]
+    acceptance_tests: ["tests/test_contracts.py", "tests/test_curves.py", "tests/test_oracle_quantlib.py"]
+
+  - id: "N3_instruments"
+    slice: 1
+    modules: ["src/sofr_hw/pricing/instruments.py"]
+    depends_on: ["N2_curve_engine"]
+    inputs: ["YieldCurve (Tier 1 df)", "strike", "maturity_years", "accrual_dt"]
+    outputs: ["build_schedule", "forward_swap_rate", "payer_swap_pv"]
+    allowed_internal_imports: ["sofr_hw.interfaces"]
+    forbidden_imports: ["sofr_hw.data", "sofr_hw.curves", "sofr_hw.pca", "sofr_hw.models", "sofr_hw.reporting", "QuantLib"]
+    wrapped_libraries: ["numpy"]
+    acceptance_tests: ["tests/test_curves.py"]
+
+  - id: "N4A_pca"
+    slice: 2
+    modules: ["src/sofr_hw/pca/factor_model.py"]
+    depends_on: ["N2_curve_engine"]
+    inputs: ["data/processed/zero_yields_history.parquet"]
+    outputs: ["delta_y_df", "PCAResult (eigenvalues, eigenvectors C_3, explained_variance_ratio)"]
+    allowed_internal_imports: ["sofr_hw.interfaces"]
+    forbidden_imports: ["sofr_hw.data", "sofr_hw.curves", "sofr_hw.pricing", "sofr_hw.models", "sofr_hw.reporting", "QuantLib"]
+    wrapped_libraries: ["numpy", "pandas", "sklearn.decomposition.PCA"]
+    acceptance_tests: ["tests/test_pca_hedging.py"]
+
+  - id: "N4B_hedging"
+    slice: 2
+    modules: ["src/sofr_hw/pca/hedging.py", "src/sofr_hw/pca/backtest.py"]
+    depends_on: ["N2_curve_engine", "N3_instruments", "N4A_pca"]
+    inputs: ["PCAResult", "data/processed/zero_yields_history.parquet", "YieldCurve (Tier 1 df)"]
+    outputs: ["data/processed/pca_summary.json", "data/processed/hedge_backtest.parquet"]
+    allowed_internal_imports: ["sofr_hw.interfaces", "sofr_hw.pca", "sofr_hw.pricing.instruments"]
+    forbidden_imports: ["sofr_hw.data", "sofr_hw.curves", "sofr_hw.models", "sofr_hw.pricing.dataset_split", "QuantLib"]
+    wrapped_libraries: ["numpy", "pandas"]
+    acceptance_tests: ["tests/test_pca_hedging.py"]
+
+  - id: "N5_market_quotes"
+    slice: 3
+    modules: ["src/sofr_hw/pricing/market_quotes.py"]
+    depends_on: ["N1_ingest", "N2_curve_engine", "N3_instruments"]
+    inputs: ["clean_vcub_df", "YieldCurve (Tier 1 df)", "configs/conventions.yaml"]
+    outputs: ["list[CapFloorQuote] (market_price, vega, moneyness)", "price_to_implied_vol"]
+    allowed_internal_imports: ["sofr_hw.interfaces", "sofr_hw.pricing.instruments"]
+    forbidden_imports: ["sofr_hw.data", "sofr_hw.curves", "sofr_hw.pca", "sofr_hw.models", "QuantLib"]
+    wrapped_libraries: ["numpy", "scipy.stats.norm", "scipy.optimize.brentq"]
+    acceptance_tests: ["tests/test_hw_and_parity.py", "tests/test_oracle_quantlib.py"]
+
+  - id: "N6_oos_firewall"
+    slice: 0
+    modules: ["src/sofr_hw/pricing/dataset_split.py"]
+    depends_on: ["N5_market_quotes"]
+    inputs: ["list[CapFloorQuote]", "configs/conventions.yaml#option_split"]
+    outputs: ["CalibrationTestSplit"]
+    allowed_internal_imports: ["sofr_hw.interfaces"]
+    forbidden_imports: ["sofr_hw.data", "sofr_hw.curves", "sofr_hw.pca", "sofr_hw.models", "sofr_hw.reporting", "QuantLib"]
+    wrapped_libraries: []
+    acceptance_tests: ["tests/test_no_leakage.py"]
+
+  - id: "N7_parity"
+    slice: 3
+    modules: ["src/sofr_hw/pricing/parity.py"]
+    depends_on: ["N2_curve_engine", "N3_instruments", "N6_oos_firewall"]
+    inputs: ["CalibrationTestSplit.parity_pairs", "YieldCurve (Tier 1 df)"]
+    outputs: ["data/processed/parity_residuals.parquet", "data/processed/parity_residuals.csv"]
+    allowed_internal_imports: ["sofr_hw.interfaces", "sofr_hw.pricing.instruments"]
+    forbidden_imports: ["sofr_hw.data", "sofr_hw.curves", "sofr_hw.pca", "sofr_hw.models", "QuantLib"]
+    wrapped_libraries: ["numpy", "pandas"]
+    acceptance_tests: ["tests/test_hw_and_parity.py"]
+
+  - id: "N8A_hw_affine_t1"
+    slice: 3
+    modules: ["src/sofr_hw/models/hw_affine.py"]
+    depends_on: ["N2_curve_engine"]
+    inputs: ["YieldCurve (Tier 1 df ONLY)", "HullWhiteParams"]
+    outputs: ["hw_b", "hw_a", "hw_caplet_price", "hw_floorlet_price", "hw_cap_price", "hw_floor_price"]
+    allowed_internal_imports: ["sofr_hw.interfaces"]
+    forbidden_imports: ["sofr_hw.data", "sofr_hw.curves", "sofr_hw.pca", "sofr_hw.pricing", "sofr_hw.models.hw_exact_fit", "sofr_hw.models.hw_tree", "QuantLib"]
+    wrapped_libraries: ["numpy", "scipy.stats.norm"]
+    acceptance_tests: ["tests/test_hw_and_parity.py", "tests/test_oracle_quantlib.py"]
+
+  - id: "N8B_hw_calibration"
+    slice: 3
+    modules: ["src/sofr_hw/models/hw_calibration.py"]
+    depends_on: ["N2_curve_engine", "N6_oos_firewall", "N8A_hw_affine_t1"]
+    inputs: ["CalibrationSet", "YieldCurve (Tier 1 df ONLY)", "configs/conventions.yaml#hull_white_spec"]
+    outputs: ["HullWhiteParams", "data/processed/calibration_fit.json"]
+    allowed_internal_imports: ["sofr_hw.interfaces", "sofr_hw.models.hw_affine"]
+    forbidden_imports: ["sofr_hw.data", "sofr_hw.curves", "sofr_hw.pca", "sofr_hw.pricing.dataset_split", "sofr_hw.models.hw_exact_fit", "sofr_hw.models.hw_tree", "QuantLib"]
+    wrapped_libraries: ["numpy", "scipy.optimize.least_squares"]
+    acceptance_tests: ["tests/test_hw_and_parity.py", "tests/test_oracle_quantlib.py"]
+
+  - id: "N9A_hw_fit_and_tree"
+    slice: 4
+    modules: ["src/sofr_hw/models/hw_exact_fit.py", "src/sofr_hw/models/hw_tree.py"]
+    depends_on: ["N2_curve_engine", "N8A_hw_affine_t1", "N8B_hw_calibration"]
+    inputs: ["HullWhiteParams", "YieldCurve (Tier 1 df + Tier 2 inst_forward)"]
+    outputs: ["HullWhiteTree", "data/processed/hw_diagnostics.json"]
+    allowed_internal_imports: ["sofr_hw.interfaces", "sofr_hw.models.hw_affine", "sofr_hw.models.hw_exact_fit"]
+    forbidden_imports: ["sofr_hw.data", "sofr_hw.curves", "sofr_hw.pca", "sofr_hw.pricing.dataset_split", "sofr_hw.models.hw_calibration", "QuantLib"]
+    wrapped_libraries: ["numpy", "scipy.stats.norm"]
+    acceptance_tests: ["tests/test_hw_and_parity.py", "tests/test_oracle_quantlib.py"]
+
+  - id: "N9B_hw_evaluation"
+    slice: 4
+    modules: ["src/sofr_hw/models/hw_evaluation.py"]
+    depends_on: ["N2_curve_engine", "N5_market_quotes", "N6_oos_firewall", "N8A_hw_affine_t1", "N8B_hw_calibration", "N9A_hw_fit_and_tree"]
+    inputs: ["HullWhiteParams", "YieldCurve (Tier 1 df)", "CalibrationTestSplit (read-only)", "HullWhiteTree"]
+    outputs: ["data/processed/oos_error_matrix.parquet", "data/processed/oos_error_matrix.csv"]
+    allowed_internal_imports: ["sofr_hw.interfaces", "sofr_hw.models.hw_affine", "sofr_hw.models.hw_tree", "sofr_hw.pricing.market_quotes"]
+    forbidden_imports: ["sofr_hw.data", "sofr_hw.curves", "sofr_hw.pca", "sofr_hw.pricing.dataset_split", "sofr_hw.models.hw_calibration", "QuantLib"]
+    wrapped_libraries: ["numpy", "pandas"]
+    acceptance_tests: ["tests/test_hw_and_parity.py"]
+
+  - id: "N10_synthesis"
+    slice: 5
+    modules: ["src/sofr_hw/reporting/synthesis.py"]
+    depends_on: ["N4B_hedging", "N7_parity", "N8B_hw_calibration", "N9A_hw_fit_and_tree", "N9B_hw_evaluation"]
+    inputs: ["pca_summary.json", "parity_residuals.parquet", "calibration_fit.json", "hw_diagnostics.json", "oos_error_matrix.parquet"]
+    outputs: ["data/processed/synthesis_summary.json", "data/processed/synthesis_summary.csv"]
+    allowed_internal_imports: ["sofr_hw.interfaces"]
+    forbidden_imports: ["sofr_hw.data", "sofr_hw.curves", "sofr_hw.models", "sofr_hw.pca", "sofr_hw.pricing", "QuantLib"]
+    wrapped_libraries: ["numpy", "pandas"]
+
+  - id: "N11_visualization"
+    slice: 5
+    modules: ["src/sofr_hw/reporting/plots.py"]
+    depends_on: ["N2_curve_engine", "N4B_hedging", "N7_parity", "N8B_hw_calibration", "N9A_hw_fit_and_tree", "N9B_hw_evaluation", "N10_synthesis"]
+    inputs: ["data/processed/*"]
+    outputs: ["outputs/figures/*.pdf", "outputs/tables/*.csv"]
+    allowed_internal_imports: ["sofr_hw.interfaces"]
+    forbidden_imports: ["sofr_hw.data", "sofr_hw.curves", "sofr_hw.models", "sofr_hw.pca", "sofr_hw.pricing", "QuantLib"]
+    wrapped_libraries: ["matplotlib", "pandas", "numpy"]

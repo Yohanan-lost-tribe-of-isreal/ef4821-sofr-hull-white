@@ -1,0 +1,118 @@
+flowchart TB
+    %% ==================== LAYER 0: IMMUTABLE INPUTS & CONFIG ====================
+    subgraph L0["LAYER 0: Immutable Inputs & Single Source of Truth"]
+        CFG["configs/conventions.yaml<br/>val_date=2026-09-30 | dt | vol_type | const (kappa, sigma)<br/>Declarative OOS Split Manifest & Weighting Rule"]
+        RAW_SWP[("data/raw/usosfr_daily_2023_2026.csv<br/>USOSFR 1Y-30Y (~820 trading days)")]
+        RAW_VOL[("data/raw/vcub_sofr_20260930.csv<br/>2D Maturity x Strike (ATM/ITM/OTM)")]
+    end
+
+    %% ==================== LAYER 1: INGESTION, UNIFIED CURVE KERNEL & SHARED SWAPS ====================
+    subgraph L1["LAYER 1: Ingestion, Unified Curve Engine & Shared Swap Kernel (Sec. 3.1)"]
+        N1["N1: data/loaders.py & validators.py<br/>Schema Check, Calendar Align, % -> Decimal"]
+        N2A["N2A: curves/bootstrap.py + spline.py (Batch ~820d)<br/>Daily Par-Swap Bootstrap + C² Spline to Fixed Tenors"]
+        N2B["N2B: curves/bootstrap.py + spline.py + curve_object.py (t0)<br/>C² SOFRCurve | Gate: Input Par-Swap NPV = 0"]
+        N3["N3: pricing/instruments.py (Stateless Shared Kernel)<br/>build_schedule, forward_swap_rate, payer_swap_pv"]
+        ART_HIST[("data/processed/zero_yields_history.parquet<br/>+ .csv | Y_{d,j} = y(t_d, tau_j)")]
+        ART_CRV[("SOFRCurve (YieldCurve Protocol)<br/>+ data/processed/curve_knots_20260930.json")]
+    end
+
+    CFG --> N1
+    RAW_SWP --> N1
+    RAW_VOL --> N1
+    N1 --> N2A --> ART_HIST
+    N1 --> N2B --> ART_CRV
+    ART_CRV -->|"Tier 1: df(t)"| N3
+    N3 -.->|"Bootstrap Consistency Gate (< 1e-10)"| N2B
+
+    %% ==================== LAYER 2A: BACKWARD P-MEASURE PCA TRACK ====================
+    subgraph L2A["LAYER 2A: Backward P-Measure Historical PCA Track (Sec. 3.2 — Decoupled)"]
+        N4A["N4A: pca/factor_model.py<br/>Delta Y -> V = C D C^T (Top 3 PCs: L, S, C >98%)"]
+        N4B["N4B: pca/hedging.py & backtest.py<br/>KR-DV01, 3-Factor Neutral Weights & Historical Rebalance Backtest"]
+        ART_PCA[("data/processed/pca_summary.json<br/>+ hedge_backtest.parquet")]
+    end
+
+    %% ==================== LAYER 2B: QUOTE TRANSLATION & OOS FIREWALL ====================
+    subgraph L2B["LAYER 2B: Market Quote Translation & OOS Anti-Leakage Firewall"]
+        N5["N5: pricing/market_quotes.py<br/>ATM R_swap Tagging | Bachelier/Black Vol <-> $ Price + Numerical Vega"]
+        N6{{"N6: pricing/dataset_split.py (OOS SPLIT FIREWALL)<br/>Gate: calib_ids DISJOINT (oos_mat U oos_strike)"}}
+    end
+
+    %% ==================== LAYER 2C: MODEL-FREE PARITY BYPASS ====================
+    subgraph L2C["LAYER 2C: Model-Free No-Arbitrage Bypass (Sec. 4.3)"]
+        N7["N7: pricing/parity.py<br/>eps(K, T_N) = Cap^mkt - Floor^mkt - PayerSwap(K)"]
+        ART_PAR[("data/processed/parity_residuals.parquet<br/>+ .csv")]
+    end
+
+    %% ==================== LAYER 2D: STATIC t0 Q-MEASURE HULL-WHITE TRACK ====================
+    subgraph L2D["LAYER 2D: Static t0 Q-Measure 1F Hull-White Track (Sec. 3.3)"]
+        N8A["N8A: models/hw_affine.py (Tier-1 Analytical Kernel)<br/>a(tau), b(tau), v_i(kappa, sigma), ZCB-Put/Call Caplets & Floorlets"]
+        N8B["N8B: models/hw_calibration.py<br/>Unconstrained (ln kappa, ln sigma) Vega-WLS on CalibrationSet ONLY"]
+        ART_HW[("Frozen HullWhiteParams (kappa_hat, sigma_hat)<br/>+ data/processed/calibration_fit.json")]
+        N9A["N9A: models/hw_exact_fit.py & hw_tree.py<br/>• hw_exact_fit: Continuous phi(u), theta(t), P(r_t < 0), sigma_y(tau)<br/>• hw_tree: Forward-Induction Tree | Gate: P^tree(0,t_n) == P^mkt(0,t_n)"]
+        ART_FIT[("data/processed/hw_diagnostics.json<br/>(phi(u), theta(t), neg-rate prob, yield-vol ceiling)")]
+        N9B["N9B: models/hw_evaluation.py<br/>Uniform Audit: In-Sample C vs. OOS-Mat vs. OOS-Strike (+ Opt Swaptions)<br/>Analytical & Tree Price Error + Bisection Model IV Error"]
+        ART_OOS[("data/processed/oos_error_matrix.parquet<br/>+ .csv")]
+    end
+
+    %% Cross-layer edges (100% consistent with dag_manifest.yaml)
+    ART_HIST --> N4A --> N4B --> ART_PCA
+    ART_HIST -->|"Historical shifts for backtest"| N4B
+    N3 --> N4B
+    ART_CRV -->|"Tier 1: df(t)"| N4B
+
+    N1 --> N5
+    CFG -->|"vol_type & accrual_dt"| N5
+    ART_CRV -->|"Tier 1: df(t)"| N5
+    N3 -->|"ATM R_swap"| N5
+    N5 --> N6
+    CFG -->|"option_split manifest"| N6
+
+    N6 -->|"Matched (K, T) parity_pairs"| N7
+    N3 -->|"payer_swap_pv"| N7
+    ART_CRV -->|"Tier 1: df(t)"| N7
+    N7 --> ART_PAR
+
+    N8A -->|"Tier-1 ZCB-put caplets"| N8B
+    N6 -->|"CalibrationSet ONLY (carries numerical Vegas)"| N8B
+    ART_CRV -->|"Tier 1: df(t) ONLY (Zero theta diff!)"| N8B
+    CFG -->|"bounds & weighting rule"| N8B
+    N8B --> ART_HW
+
+    ART_HW --> N9A
+    N8A -->|"a(tau), b(tau)"| N9A
+    ART_CRV -->|"Tier 1 df (tree) + Tier 2 C² inst_forward (phi/theta)"| N9A
+    N9A --> ART_FIT
+
+    ART_HW --> N9B
+    N8A -->|"Analytical pricer"| N9B
+    N9A -->|"Tree pricer"| N9B
+    ART_CRV -->|"Tier 1: df(t)"| N9B
+    N6 -->|"CalibrationSet (read-only) + Held-Out OOS Sets"| N9B
+    N5 -->|"price_to_implied_vol (bisection)"| N9B
+    N9B --> ART_OOS
+
+    %% ==================== LAYER 3: FAN-IN SYNTHESIS ====================
+    subgraph L3["LAYER 3: Functional Synthesis & Cross-Track Attribution (Sec. 4.4)"]
+        N10["N10: reporting/synthesis.py<br/>1. PC2/PC3 Variance Share vs. OOS-Maturity RMSE_IV<br/>2. Gaussian vs. LMM Inconsistency vs. OOS-Strike RMSE_IV<br/>3. Parity Noise Floor eps, 2-Param Ceiling sigma_y(tau) & P(r_t < 0)"]
+        ART_SYN[("data/processed/synthesis_summary.json<br/>+ .csv")]
+    end
+
+    ART_PCA --> N10
+    ART_PAR --> N10
+    ART_HW --> N10
+    ART_FIT --> N10
+    ART_OOS --> N10
+    N10 --> ART_SYN
+
+    %% ==================== LAYER 4: READ-ONLY PRESENTATION ====================
+    subgraph L4["LAYER 4: Read-Only Visualization & Report Artifacts (Zero Pricing Logic)"]
+        N11["N11: reporting/plots.py & notebooks/01_report_figures.ipynb<br/>outputs/figures/*.pdf & outputs/tables/*.csv"]
+    end
+
+    ART_CRV --> N11
+    ART_PCA --> N11
+    ART_PAR --> N11
+    ART_HW --> N11
+    ART_FIT --> N11
+    ART_OOS --> N11
+    ART_SYN --> N11
